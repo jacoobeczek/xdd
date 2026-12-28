@@ -1,0 +1,24 @@
+name: Skaner
+options:
+  bundleIdPrefix: pl.skaner
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Skaner:
+    type: application
+    platform: iOS
+    sources: [App]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Skaner
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        NSCameraUsageDescription: Kamera skanuje kody kreskowe.
+        NSLocalNetworkUsageDescription: Wysyłanie kodów do komputera w sieci Wi-Fi.
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
