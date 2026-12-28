@@ -16,6 +16,9 @@ final class ScannerView: UIView, AVCaptureMetadataOutputObjectsDelegate {
     private let frameLayer = CAShapeLayer()
     private let lineLayer = CAShapeLayer()
 
+    private var camera: AVCaptureDevice?
+    private let torchButton = UIButton(type: .system)
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -29,6 +32,12 @@ final class ScannerView: UIView, AVCaptureMetadataOutputObjectsDelegate {
         lineLayer.lineWidth = 1
         layer.addSublayer(frameLayer)
         layer.addSublayer(lineLayer)
+        torchButton.setImage(UIImage(systemName: "flashlight.off.fill"), for: .normal)
+        torchButton.tintColor = .white
+        torchButton.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        torchButton.layer.cornerRadius = 35
+        torchButton.addTarget(self, action: #selector(toggleTorch), for: .touchUpInside)
+        addSubview(torchButton)
         AVCaptureDevice.requestAccess(for: .video) { ok in
             if ok { self.queue.async { self.setup() } }
         }
@@ -40,6 +49,7 @@ final class ScannerView: UIView, AVCaptureMetadataOutputObjectsDelegate {
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input), session.canAddOutput(output) else { return }
         session.beginConfiguration()
+        session.sessionPreset = .hd1920x1080
         session.addInput(input)
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
@@ -47,12 +57,31 @@ final class ScannerView: UIView, AVCaptureMetadataOutputObjectsDelegate {
                                       .itf14, .interleaved2of5, .codabar]
         session.commitConfiguration()
         session.startRunning()
+        // Szybsze łapanie ostrości z bliska i lekki zoom dla małych kodów
+        if (try? device.lockForConfiguration()) != nil {
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
+            device.videoZoomFactor = min(1.8, device.activeFormat.videoMaxZoomFactor)
+            device.unlockForConfiguration()
+        }
+        DispatchQueue.main.async { self.camera = device }
         DispatchQueue.main.async { self.setNeedsLayout() }
+    }
+
+    @objc private func toggleTorch() {
+        guard let device = camera, device.hasTorch, (try? device.lockForConfiguration()) != nil else { return }
+        let on = device.torchMode != .on
+        device.torchMode = on ? .on : .off
+        device.unlockForConfiguration()
+        torchButton.setImage(UIImage(systemName: on ? "flashlight.on.fill" : "flashlight.off.fill"), for: .normal)
+        torchButton.tintColor = on ? .yellow : .white
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         preview.frame = bounds
+        torchButton.frame = CGRect(x: bounds.midX - 35, y: bounds.height - safeAreaInsets.bottom - 100,
+                                   width: 70, height: 70)
         let w = bounds.width * 0.8
         let r = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - w * 0.7) / 2,
                        width: w, height: w * 0.7)
@@ -70,7 +99,7 @@ final class ScannerView: UIView, AVCaptureMetadataOutputObjectsDelegate {
         line.addLine(to: CGPoint(x: r.maxX, y: r.midY))
         lineLayer.path = line.cgPath
         if session.isRunning {
-            output.rectOfInterest = preview.metadataOutputRectConverted(fromLayerRect: r)
+            output.rectOfInterest = preview.metadataOutputRectConverted(fromLayerRect: r.insetBy(dx: -bounds.width * 0.1, dy: -r.height * 0.25))
         }
     }
 
