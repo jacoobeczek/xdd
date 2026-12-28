@@ -1,0 +1,39 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  ipa:
+    runs-on: macos-26-intel
+    defaults:
+      run:
+        working-directory: skaner-iphone
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: >
+          xcodebuild -project Skaner.xcodeproj -scheme Skaner -configuration Release
+          -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build
+          CODE_SIGNING_ALLOWED=NO build
+      - run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Skaner.app Payload/
+          zip -r Skaner.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skaner-ipa
+          path: skaner-iphone/Skaner.ipa
+  pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pynput pyinstaller
+      - run: pyinstaller --onefile --name odbiornik skaner-iphone/pc/odbiornik.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odbiornik-windows
+          path: dist/odbiornik.exe
