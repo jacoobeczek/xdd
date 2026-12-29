@@ -1,114 +1,225 @@
 import SwiftUI
 import AVFoundation
+import Network
 
-struct Scanner: UIViewRepresentable {
-    let onCode: (String) -> Void
-    func makeUIView(context: Context) -> ScannerView { ScannerView() }
-    func updateUIView(_ view: ScannerView, context: Context) { view.onCode = onCode }
+@main
+struct SkanerApp: App {
+    var body: some Scene { WindowGroup { ContentView() } }
 }
 
-final class ScannerView: UIView, AVCaptureMetadataOutputObjectsDelegate {
-    var onCode: ((String) -> Void)?
-    private let session = AVCaptureSession()
-    private let output = AVCaptureMetadataOutput()
-    private let queue = DispatchQueue(label: "camera")
-    private let preview = AVCaptureVideoPreviewLayer()
-    private let frameLayer = CAShapeLayer()
-    private let lineLayer = CAShapeLayer()
+struct Item: Codable, Identifiable {
+    var id = UUID()
+    let code: String
+    var date = Date()
+    var sent = false
+}
 
-    private var camera: AVCaptureDevice?
-    private let torchButton = UIButton(type: .system)
+struct ContentView: View {
+    @AppStorage("history") private var historyData = Data()
+    @State private var history: [Item] = []
+    @State private var showHistory = false
+    @State private var resending = false
+    @AppStorage("multi") private var multi = false
+    @State private var askQty = false
+    @State private var pending = ""
+    @State private var qty = ""
+    @AppStorage("host") private var host = ""
+    @AppStorage("pin") private var pin = ""
+    @State private var status = "Nakieruj kamerę na kod kreskowy"
+    @State private var showSettings = false
+    @State private var lastCode = ""
+    @State private var lastSeen = Date.distantPast
+    @State private var player: AVAudioPlayer?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .black
-        preview.session = session
-        preview.videoGravity = .resizeAspectFill
-        layer.addSublayer(preview)
-        frameLayer.strokeColor = UIColor.green.cgColor
-        frameLayer.fillColor = nil
-        frameLayer.lineWidth = 5
-        lineLayer.strokeColor = UIColor.red.cgColor
-        lineLayer.lineWidth = 1
-        layer.addSublayer(frameLayer)
-        layer.addSublayer(lineLayer)
-        torchButton.setImage(UIImage(systemName: "flashlight.off.fill"), for: .normal)
-        torchButton.tintColor = .white
-        torchButton.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        torchButton.layer.cornerRadius = 35
-        torchButton.addTarget(self, action: #selector(toggleTorch), for: .touchUpInside)
-        addSubview(torchButton)
-        AVCaptureDevice.requestAccess(for: .video) { ok in
-            if ok { self.queue.async { self.setup() } }
-        }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func setup() {
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              let input = try? AVCaptureDeviceInput(device: device),
-              session.canAddInput(input), session.canAddOutput(output) else { return }
-        session.beginConfiguration()
-        session.sessionPreset = .hd1920x1080
-        session.addInput(input)
-        session.addOutput(output)
-        output.setMetadataObjectsDelegate(self, queue: .main)
-        output.metadataObjectTypes = [.ean8, .ean13, .upce, .code128, .code39, .code93,
-                                      .itf14, .interleaved2of5, .codabar]
-        session.commitConfiguration()
-        session.startRunning()
-        // Szybsze łapanie ostrości z bliska i lekki zoom dla małych kodów
-        if (try? device.lockForConfiguration()) != nil {
-            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-            if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
-            device.videoZoomFactor = min(1.8, device.activeFormat.videoMaxZoomFactor)
-            device.unlockForConfiguration()
-        }
-        DispatchQueue.main.async { self.camera = device }
-        DispatchQueue.main.async { self.setNeedsLayout() }
-    }
-
-    @objc private func toggleTorch() {
-        guard let device = camera, device.hasTorch, (try? device.lockForConfiguration()) != nil else { return }
-        let on = device.torchMode != .on
-        device.torchMode = on ? .on : .off
-        device.unlockForConfiguration()
-        torchButton.setImage(UIImage(systemName: on ? "flashlight.on.fill" : "flashlight.off.fill"), for: .normal)
-        torchButton.tintColor = on ? .yellow : .white
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        preview.frame = bounds
-        torchButton.frame = CGRect(x: bounds.midX - 35, y: bounds.height - safeAreaInsets.bottom - 100,
-                                   width: 70, height: 70)
-        let w = bounds.width * 0.8
-        let r = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - w * 0.7) / 2,
-                       width: w, height: w * 0.7)
-        let p = UIBezierPath()
-        for (x, dx) in [(r.minX, CGFloat(25)), (r.maxX, CGFloat(-25))] {
-            for (y, dy) in [(r.minY, CGFloat(25)), (r.maxY, CGFloat(-25))] {
-                p.move(to: CGPoint(x: x + dx, y: y))
-                p.addLine(to: CGPoint(x: x, y: y))
-                p.addLine(to: CGPoint(x: x, y: y + dy))
+    var body: some View {
+        ZStack {
+            Scanner(onCode: handle).ignoresSafeArea()
+            VStack {
+                HStack {
+                    Text(status).foregroundColor(.white)
+                    Spacer()
+                    Button { showHistory = true } label: {
+                        Image(systemName: "list.bullet").font(.title).foregroundColor(.green)
+                    }
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape.fill").font(.title).foregroundColor(.green)
+                    }
+                }
+                .padding()
+                .background(.black.opacity(0.6))
+                Spacer()
+                HStack {
+                    Button { multi.toggle() } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: "square.stack.3d.up.fill").font(.title)
+                            Text(multi ? "Wiele: TAK" : "Wiele: NIE").font(.caption2)
+                        }
+                        .foregroundColor(multi ? .yellow : .white)
+                        .frame(width: 80, height: 70)
+                        .background(.black.opacity(0.6))
+                        .cornerRadius(16)
+                    }
+                    Spacer()
+                }
+                .padding(.leading)
+                .padding(.bottom, 30)
             }
         }
-        frameLayer.path = p.cgPath
-        let line = UIBezierPath()
-        line.move(to: CGPoint(x: r.minX, y: r.midY))
-        line.addLine(to: CGPoint(x: r.maxX, y: r.midY))
-        lineLayer.path = line.cgPath
-        if session.isRunning {
-            output.rectOfInterest = preview.metadataOutputRectConverted(fromLayerRect: r.insetBy(dx: -bounds.width * 0.1, dy: -r.height * 0.25))
+        .alert("Ile sztuk?", isPresented: $askQty) {
+            TextField("1-99", text: $qty).keyboardType(.numberPad)
+            Button("Wyślij") { sendMany() }
+            Button("Anuluj", role: .cancel) { status = "Anulowano" }
+        } message: {
+            Text(pending)
+        }
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                Form {
+                    TextField("IP komputera, np. 192.168.1.20", text: $host)
+                        .keyboardType(.numbersAndPunctuation)
+                    TextField("PIN z programu na PC", text: $pin)
+                        .keyboardType(.numberPad)
+                }
+                .navigationTitle("Ustawienia")
+                .toolbar { Button("Gotowe") { showSettings = false } }
+            }
+        }
+        .sheet(isPresented: $showHistory) {
+            NavigationStack {
+                List {
+                    Text(status).font(.footnote)
+                    Button("Wyślij wszystkie niewysłane") {
+                        resend(history.filter { !$0.sent }.reversed())
+                    }
+                    .disabled(resending || !history.contains { !$0.sent })
+                    ForEach(history) { item in
+                        Button { resend([item]) } label: {
+                            HStack {
+                                Image(systemName: item.sent ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                    .foregroundColor(item.sent ? .green : .red)
+                                Text(item.code)
+                                Spacer()
+                                Text(item.date, style: .time).foregroundColor(.secondary)
+                            }
+                        }
+                        .disabled(resending)
+                    }
+                }
+                .navigationTitle("Historia")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Usuń wysłane") { history.removeAll { $0.sent }; save() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Gotowe") { showHistory = false }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            history = (try? JSONDecoder().decode([Item].self, from: historyData)) ?? []
+            UIApplication.shared.isIdleTimerDisabled = true
+            try? AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+            if let url = Bundle.main.url(forResource: "beep", withExtension: "mp3") {
+                player = try? AVAudioPlayer(contentsOf: url)
+                player?.prepareToPlay()
+            }
+            if host.isEmpty { showSettings = true }
         }
     }
 
-    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
-                        from connection: AVCaptureConnection) {
-        guard let obj = objects.first as? AVMetadataMachineReadableCodeObject,
-              var code = obj.stringValue else { return }
-        // iPhone czyta UPC-A jako EAN-13 z zerem na początku
-        if obj.type == .ean13 && code.hasPrefix("0") { code.removeFirst() }
-        onCode?(code)
+    // Ten sam kod jest wysyłany ponownie dopiero po zniknięciu z kadru na 1,5 s
+    func handle(_ code: String) {
+        if showSettings || showHistory || askQty || resending {
+            // kod nadal w kadrze: nie pytaj o niego od razu po zamknięciu okna
+            if code == lastCode { lastSeen = Date() }
+            return
+        }
+        let now = Date()
+        let repeated = code == lastCode && now.timeIntervalSince(lastSeen) < 1.5
+        lastCode = code
+        lastSeen = now
+        if repeated { return }
+        player?.currentTime = 0
+        player?.play()
+        if multi {
+            pending = code
+            qty = ""
+            askQty = true
+            return
+        }
+        let item = Item(code: code)
+        history.insert(item, at: 0)
+        // Limit 500 wpisów: najpierw usuwane są najstarsze wysłane
+        if history.count > 500 {
+            history.remove(at: history.lastIndex { $0.sent } ?? history.count - 1)
+        }
+        save()
+        send(item)
+    }
+
+    func sendMany() {
+        guard let n = Int(qty), (1...99).contains(n) else {
+            status = "Podaj liczbę od 1 do 99, zeskanuj ponownie"
+            return
+        }
+        let items = (0..<n).map { _ in Item(code: pending) }
+        history.insert(contentsOf: items, at: 0)
+        if history.count > 500 { history.removeLast(history.count - 500) }
+        save()
+        resend(items)
+    }
+
+    func save() {
+        historyData = (try? JSONEncoder().encode(history)) ?? Data()
+    }
+
+    // Po kolei; przerywa przy pierwszym błędzie
+    func resend(_ items: [Item]) {
+        guard let first = items.first else { resending = false; return }
+        resending = true
+        send(first) { ok in
+            if ok {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { resend(Array(items.dropFirst())) }
+            } else {
+                resending = false
+            }
+        }
+    }
+
+    func send(_ item: Item, then: @escaping (Bool) -> Void = { _ in }) {
+        let code = item.code
+        status = "Wysyłam \(code)…"
+        let conn = NWConnection(host: NWEndpoint.Host(host.trimmingCharacters(in: .whitespaces)),
+                                port: 8765, using: .tcp)
+        var done = false
+        func finish(_ text: String, ok: Bool = false) {
+            if done { return }
+            done = true
+            if ok, let i = history.firstIndex(where: { $0.id == item.id }) {
+                history[i].sent = true
+                save()
+            }
+            defer { then(ok) }
+            status = text
+            conn.cancel()
+        }
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                conn.send(content: Data("\(pin)\t\(code)\n".utf8), completion: .contentProcessed { _ in })
+                conn.receive(minimumIncompleteLength: 2, maximumLength: 16) { data, _, _, _ in
+                    let ok = data.map { String(decoding: $0, as: UTF8.self) } == "OK"
+                    finish(ok ? "Wysłano: \(code)" : "BŁĄD: sprawdź PIN (\(code))", ok: ok)
+                }
+            case .failed:
+                finish("BŁĄD połączenia, NIE wysłano: \(code)")
+            default: break
+            }
+        }
+        conn.start(queue: .main)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            finish("Brak odpowiedzi z PC, sprawdź kod: \(code)")
+        }
     }
 }
